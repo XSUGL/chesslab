@@ -50,17 +50,40 @@ export class Engine {
   /** Whether this engine runs the multi-threaded build (setoption Threads has an effect). */
   readonly threaded: boolean;
 
-  constructor(opts: { threads?: boolean } = {}) {
-    this.threaded = !!opts.threads && canUseThreads;
-    this.worker = new Worker(this.threaded ? ENGINE_THREADS : ENGINE_SINGLE);
+  /** Whether this is the full (big-network) engine. */
+  readonly full: boolean;
+
+  /**
+   * @param opts.threads use the multi-threaded lite build (when the page is cross-origin isolated)
+   * @param opts.url     start a specific engine build instead (e.g. the full engine from bigEngine.ts)
+   */
+  constructor(opts: { threads?: boolean; url?: string } = {}) {
+    this.full = !!opts.url;
+    this.threaded = opts.url ? canUseThreads : !!opts.threads && canUseThreads;
+    this.worker = new Worker(opts.url ?? (this.threaded ? ENGINE_THREADS : ENGINE_SINGLE));
     this.worker.onmessage = (e: MessageEvent) => {
       const line = typeof e.data === "string" ? e.data : String(e.data);
       for (const l of this.listeners) l(line);
     };
-    this.ready = (async () => {
-      await this.sendAndWait("uci", (l) => l === "uciok");
-      await this.isReady();
-    })();
+    const failed = new Promise<never>((_, reject) => {
+      this.worker.onerror = (e) => reject(new Error(e.message || "Движок не запустился"));
+    });
+    this.ready = Promise.race([
+      (async () => {
+        await this.sendAndWait("uci", (l) => l === "uciok");
+        await this.isReady();
+      })(),
+      failed,
+    ]);
+    this.ready.catch(() => undefined);
+  }
+
+  /** Resolves once the engine answered "uciok"/"readyok"; rejects if it failed to start. */
+  whenReady(timeoutMs = 90000): Promise<void> {
+    return Promise.race([
+      this.ready,
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error("Движок слишком долго запускается")), timeoutMs)),
+    ]);
   }
 
   private send(cmd: string) {

@@ -287,6 +287,18 @@ input[type="range"] { width: 100%; accent-color: var(--accent); }
 .bot-avatar.cheat { box-shadow: 0 0 12px #ff2d5588; }
 .elo-pill.cheat { background: #ff2d55; color: #fff; }
 
+.cheat-zones { display: flex; flex-direction: column; gap: 6px; }
+.cheat-zone.god { background: linear-gradient(100deg, #ffd34d1f, #ff2d551f 50%, #7a2cff22); border-color: #ffd34d55; }
+.cheat-zone.god b, .cheat-zone.god svg:last-child { color: #ffd34d; }
+.cheat-zone.god:hover { border-color: #ffd34daa; }
+.cheat-zone.god.active { border-color: #ffd34d; box-shadow: 0 0 20px #ffd34d55; }
+.god-info { display: flex; flex-direction: column; gap: 6px; background: #1f1e1c; border-radius: 8px; padding: 9px 12px; color: var(--muted); }
+.god-info .err { color: #ff9b92; }
+.god-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+.god-row .link { display: inline-flex; align-items: center; gap: 4px; }
+.progress { height: 6px; background: #ffffff14; border-radius: 3px; overflow: hidden; }
+.progress > div { height: 100%; background: linear-gradient(90deg, #ffd34d, #ff2d55); transition: width .15s; }
+
 /* ---------- narrow screens (keep last so it overrides) ---------- */
 @media (max-width: 900px) {
   .page { grid-template-columns: 1fr; padding: 12px; }

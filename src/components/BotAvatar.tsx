@@ -20,7 +20,9 @@ export function BotAvatar({ level, size = 56 }: { level: BotLevel; size?: number
         width: size,
         height: size,
         background: cheat
-          ? "linear-gradient(160deg, #ff2d55, #7a2cff)"
+          ? level.elo >= 4000
+            ? "linear-gradient(160deg, #ffd34d, #ff2d55 55%, #7a2cff)"
+            : "linear-gradient(160deg, #ff2d55, #7a2cff)"
           : `linear-gradient(160deg, ${tierColor(level.elo)}, #1f1e1c)`,
       }}
     >

@@ -32,7 +32,18 @@ export const CHEAT_LEVEL: BotLevel = {
 };
 export const isCheatLevel = (elo: number) => elo >= CHEAT_ELO;
 
+/** Top of the cheat zone: the full Stockfish 19 (big network), downloaded once (~95 MB), long thinks. */
+export const GOD_ELO = 4000;
+export const GOD_LEVEL: BotLevel = {
+  elo: GOD_ELO,
+  name: "Бог шахмат",
+  piece: "K",
+  blurb: "Полный Stockfish 19 с большой нейросетью на всех ядрах, думает до 10 секунд. Скачивается один раз (~95 МБ)",
+};
+export const isGodLevel = (elo: number) => elo >= GOD_ELO;
+
 export function levelFor(elo: number): BotLevel {
+  if (isGodLevel(elo)) return GOD_LEVEL;
   if (isCheatLevel(elo)) return CHEAT_LEVEL;
   let best = BOT_LEVELS[0];
   for (const l of BOT_LEVELS) if (Math.abs(l.elo - elo) < Math.abs(best.elo - elo)) best = l;
@@ -59,10 +70,19 @@ export interface BotClock {
   incMs: number;
 }
 
-/** Thinking time for the cheat bot: generous without a clock, careful with one. */
-function cheatMovetime(clock?: BotClock): number {
-  if (!clock || clock.timeLeftMs === null) return 5000;
-  return Math.round(clamp(clock.timeLeftMs / 28 + clock.incMs * 0.8, 150, 6000));
+/** Thinking time for the cheat zone: generous without a clock, careful with one. */
+function cheatMovetime(clock: BotClock | undefined, god: boolean): number {
+  if (!clock || clock.timeLeftMs === null) return god ? 10000 : 5000;
+  return Math.round(clamp(clock.timeLeftMs / 26 + clock.incMs * 0.85, 150, god ? 15000 : 6000));
+}
+
+/** Transposition table size: bigger for the full engine, but careful on low-memory devices. */
+function hashMb(god: boolean): number {
+  const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
+  if (!god) return 128;
+  if (mem !== undefined && mem < 4) return 64;
+  if (mem !== undefined && mem < 8) return 128;
+  return 256;
 }
 
 export async function chooseBotMove(engine: Engine, fen: string, elo: number, clock?: BotClock): Promise<string> {
@@ -75,9 +95,10 @@ export async function chooseBotMove(engine: Engine, fen: string, elo: number, cl
   if (isCheatLevel(elo)) {
     // Cheat zone: every spare core, a big hash table and real thinking time.
     await engine.setOption("UCI_LimitStrength", false);
+    const god = isGodLevel(elo) && engine.full;
     await engine.setOption("Threads", maxThreads());
-    await engine.setOption("Hash", 128);
-    const res = await engine.search(fen, { movetime: cheatMovetime(clock), multipv: 1 });
+    await engine.setOption("Hash", hashMb(god));
+    const res = await engine.search(fen, { movetime: cheatMovetime(clock, god), multipv: 1 });
     return res.bestmove ?? toUci(legal[0]);
   }
 

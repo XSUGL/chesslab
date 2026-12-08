@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpDown, ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Crosshair, Flag, GraduationCap,
-  Handshake, Lightbulb, Pause, Play as PlayIcon, Plus, Trophy, Undo2, User, Clock as ClockIcon, Skull
+  Handshake, Lightbulb, Pause, Play as PlayIcon, Plus, Trophy, Undo2, User, Clock as ClockIcon, Skull, Crown, Download, Trash2
 } from "lucide-react";
 import type { Arrow } from "react-chessboard";
 import { Chess, DEFAULT_POSITION } from "chess.js";
@@ -9,9 +9,12 @@ import { Board } from "../components/Board";
 import { BotAvatar } from "../components/BotAvatar";
 import { Captured } from "../components/Material";
 import { EvalBar, MoveList } from "../components/Widgets";
-import { BOT_LEVELS, CHEAT_ELO, CHEAT_LEVEL, chooseBotMove, isCheatLevel, levelFor } from "../engine/bot";
+import {
+  BOT_LEVELS, CHEAT_ELO, CHEAT_LEVEL, GOD_ELO, GOD_LEVEL, chooseBotMove, isCheatLevel, isGodLevel, levelFor,
+} from "../engine/bot";
+import { deleteBigEngine, isBigEngineCached, prepareBigEngine, type DownloadProgress } from "../engine/bigEngine";
 import { chooseHumanMove, nullMoveFen } from "../engine/human";
-import { Engine } from "../engine/engine";
+import { Engine, canUseThreads } from "../engine/engine";
 import {
   CLASS_INFO, classify, evaluatePosition, moveAccuracy, uciToSan, winPct, type MoveClass, type PositionEval,
 } from "../lib/analysis";
@@ -150,12 +153,20 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
   const evalCache = useRef(new Map<string, PositionEval>());
   const generation = useRef(0);
 
+  // «Бог шахмат»: the full engine is downloaded once and swapped in as the bot engine.
+  const releaseBig = useRef<(() => void) | null>(null);
+  const [bigCached, setBigCached] = useState<boolean | null>(null);
+  const [download, setDownload] = useState<DownloadProgress | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
+
   useEffect(() => {
     botEngine.current = new Engine({ threads: true });
     helperEngine.current = new Engine();
     coachEngine.current = new Engine();
+    void isBigEngineCached().then(setBigCached);
     return () => {
       botEngine.current?.terminate();
+      releaseBig.current?.();
       helperEngine.current?.terminate();
       coachEngine.current?.terminate();
     };
@@ -373,7 +384,62 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     setPaused(false);
   }
 
-  function start() {
+  /** Make sure the bot engine matches the level: the full engine for «Бог шахмат», the lite one otherwise. */
+  async function ensureBotEngine(elo: number): Promise<boolean> {
+    if (isGodLevel(elo)) {
+      if (botEngine.current?.full) return true;
+      if (!canUseThreads) {
+        setDownloadError("Браузер не поддерживает многопоточность — «Бог шахмат» здесь недоступен.");
+        return false;
+      }
+      setDownloadError(null);
+      setDownload({ loaded: 0, total: 0 });
+      try {
+        const { workerUrl, release } = await prepareBigEngine(setDownload);
+        const big = new Engine({ url: workerUrl });
+        try {
+          await big.whenReady();
+        } catch (e) {
+          big.terminate();
+          release();
+          throw e;
+        }
+        botEngine.current?.terminate();
+        releaseBig.current?.();
+        botEngine.current = big;
+        releaseBig.current = release; // keep the .wasm blob alive while the engine (and its threads) run
+        setBigCached(true);
+        return true;
+      } catch (e) {
+        setDownloadError(e instanceof Error ? e.message : "Не удалось загрузить движок");
+        return false;
+      } finally {
+        setDownload(null);
+      }
+    }
+    if (botEngine.current?.full) {
+      botEngine.current.terminate();
+      releaseBig.current?.();
+      releaseBig.current = null;
+      botEngine.current = new Engine({ threads: true });
+    }
+    return true;
+  }
+
+  async function removeBigEngine() {
+    if (botEngine.current?.full) {
+      botEngine.current.terminate();
+      releaseBig.current?.();
+      releaseBig.current = null;
+      botEngine.current = new Engine({ threads: true });
+    }
+    await deleteBigEngine();
+    setBigCached(false);
+  }
+
+  async function start() {
+    if (download) return;
+    if (!(await ensureBotEngine(setup.elo))) return;
     const player: Color = setup.color === "random" ? (Math.random() < 0.5 ? "w" : "b") : setup.color;
     const { startFen: _sf, ...persist } = { ...setup, coach, pauseOnMistake };
     void _sf;
@@ -514,7 +580,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
             <BotAvatar level={lvl} size={58} />
             <div>
               <div className="bot-name">
-                {lvl.name} <span className={"elo-pill" + (isCheatLevel(setup.elo) ? " cheat" : "")}>{isCheatLevel(setup.elo) ? "3500+" : setup.elo}</span>
+                {lvl.name} <span className={"elo-pill" + (isCheatLevel(setup.elo) ? " cheat" : "")}>{isGodLevel(setup.elo) ? "MAX" : isCheatLevel(setup.elo) ? "3500+" : setup.elo}</span>
               </div>
               <div className="muted small">{lvl.blurb}</div>
               {rec.w + rec.d + rec.l > 0 && (
@@ -546,18 +612,62 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
               </button>
             ))}
           </div>
-          <button
-            className={"cheat-zone" + (isCheatLevel(setup.elo) ? " active" : "")}
-            onClick={() => setSetup({ ...setup, elo: CHEAT_ELO })}
-            title={CHEAT_LEVEL.blurb}
-          >
-            <BotAvatar level={CHEAT_LEVEL} size={34} />
-            <span>
-              <b>Зона чита</b>
-              <span className="small">Чит-бот · 3500+ · все ядра процессора</span>
-            </span>
-            <Skull size={18} />
-          </button>
+          <div className="cheat-zones">
+            <button
+              className={"cheat-zone" + (isCheatLevel(setup.elo) && !isGodLevel(setup.elo) ? " active" : "")}
+              onClick={() => setSetup({ ...setup, elo: CHEAT_ELO })}
+              title={CHEAT_LEVEL.blurb}
+            >
+              <BotAvatar level={CHEAT_LEVEL} size={34} />
+              <span>
+                <b>Зона чита</b>
+                <span className="small">Чит-бот · 3500+ · все ядра процессора</span>
+              </span>
+              <Skull size={18} />
+            </button>
+            <button
+              className={"cheat-zone god" + (isGodLevel(setup.elo) ? " active" : "")}
+              onClick={() => setSetup({ ...setup, elo: GOD_ELO })}
+              title={GOD_LEVEL.blurb}
+            >
+              <BotAvatar level={GOD_LEVEL} size={34} />
+              <span>
+                <b>Бог шахмат</b>
+                <span className="small">MAX · полный Stockfish 19 · {bigCached ? "скачан" : "скачать ~95 МБ"}</span>
+              </span>
+              <Crown size={18} />
+            </button>
+          </div>
+          {isGodLevel(setup.elo) && (
+            <div className="god-info small">
+              {download ? (
+                <>
+                  <div>
+                    Скачиваю движок: {(download.loaded / 1048576).toFixed(0)}
+                    {download.total ? ` из ${(download.total / 1048576).toFixed(0)} МБ` : " МБ"}
+                  </div>
+                  <div className="progress">
+                    <div style={{ width: `${download.total ? (100 * download.loaded) / download.total : 2}%` }} />
+                  </div>
+                </>
+              ) : !canUseThreads ? (
+                <div className="err">Браузер не поддерживает многопоточность — этот уровень здесь недоступен.</div>
+              ) : bigCached ? (
+                <div className="god-row">
+                  <span>Движок скачан и хранится в браузере.</span>
+                  <button className="link" onClick={() => void removeBigEngine()}>
+                    <Trash2 size={13} /> Удалить (95 МБ)
+                  </button>
+                </div>
+              ) : (
+                <div>
+                  Перед первой игрой скачается полный Stockfish 19 (~95 МБ). Потом он берётся из памяти браузера.
+                  Лучше играть с компьютера: на телефоне может не хватить памяти.
+                </div>
+              )}
+              {downloadError && <div className="err">{downloadError}</div>}
+            </div>
+          )}
 
           <label className="lbl">Играю за</label>
           <div className="seg">
@@ -597,8 +707,24 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
               </button>
             </div>
           )}
-          <button className="btn primary big" onClick={start}>
-            <PlayIcon size={18} /> Играть
+          <button
+            className="btn primary big"
+            onClick={() => void start()}
+            disabled={!!download || (isGodLevel(setup.elo) && !canUseThreads)}
+          >
+            {download ? (
+              <>
+                <Download size={18} /> Скачиваю… {download.total ? Math.floor((100 * download.loaded) / download.total) : 0}%
+              </>
+            ) : isGodLevel(setup.elo) && !bigCached ? (
+              <>
+                <Download size={18} /> Скачать движок и играть
+              </>
+            ) : (
+              <>
+                <PlayIcon size={18} /> Играть
+              </>
+            )}
           </button>
         </div>
       </div>
@@ -650,7 +776,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
           {isBot ? <BotAvatar level={lvl} size={28} /> : <span className="me-avatar"><User size={18} /></span>}
           <span className="pinfo">
             <span>
-              {isBot ? lvl.name : "Вы"} {isBot && <span className={"elo-pill" + (isCheatLevel(game.elo) ? " cheat" : "")}>{isCheatLevel(game.elo) ? "3500+" : game.elo}</span>}
+              {isBot ? lvl.name : "Вы"} {isBot && <span className={"elo-pill" + (isCheatLevel(game.elo) ? " cheat" : "")}>{isGodLevel(game.elo) ? "MAX" : isCheatLevel(game.elo) ? "3500+" : game.elo}</span>}
               {isBot && game.human && <span className="tag">человечный</span>}
             </span>
             <Captured chess={current!.chess} side={side} />

@@ -34,7 +34,7 @@ export function Home({ nav }: { nav: Nav }) {
         <button className="feature" onClick={() => nav("play")}>
           <div className="f-icon"><SlidersHorizontal /></div>
           <h3>Бот с выбором Elo</h3>
-          <p>14 уровней по шкале chess.com, любой рейтинг ползунком и «зона чита». Режим «по-человечески»: ошибки, разные дебюты, время на раздумье.</p>
+          <p>14 уровней по шкале chess.com, любой рейтинг ползунком и «зона чита» с полным Stockfish. Режим «по-человечески»: ошибки, разные дебюты, время на раздумье.</p>
         </button>
         <button className="feature" onClick={() => nav("analysis")}>
           <div className="f-icon"><ChartLine /></div>
