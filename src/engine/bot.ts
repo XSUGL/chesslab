@@ -1,5 +1,5 @@
 import { Chess } from "chess.js";
-import { Engine, choiceScore, mateInOneChance } from "./engine";
+import { Engine, choiceScore, mateInOneChance, maxThreads } from "./engine";
 
 export type BotPiece = "P" | "N" | "B" | "R" | "Q" | "K";
 export type BotLevel = { elo: number; name: string; piece: BotPiece; blurb: string };
@@ -22,7 +22,18 @@ export const BOT_LEVELS: BotLevel[] = [
   { elo: 3200, name: "Stockfish", piece: "K", blurb: "Полная сила движка" },
 ];
 
+/** «Зона чита»: above the regular ladder — multi-threaded Stockfish on every spare core, long thinks. */
+export const CHEAT_ELO = 3500;
+export const CHEAT_LEVEL: BotLevel = {
+  elo: CHEAT_ELO,
+  name: "Чит-бот",
+  piece: "K",
+  blurb: "Зона чита: Stockfish на всех ядрах процессора, думает до 5 секунд. Обыграть почти невозможно",
+};
+export const isCheatLevel = (elo: number) => elo >= CHEAT_ELO;
+
 export function levelFor(elo: number): BotLevel {
+  if (isCheatLevel(elo)) return CHEAT_LEVEL;
   let best = BOT_LEVELS[0];
   for (const l of BOT_LEVELS) if (Math.abs(l.elo - elo) < Math.abs(best.elo - elo)) best = l;
   return best;
@@ -41,13 +52,36 @@ const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x
  * - <  1350: full-strength shallow MultiPV search, then a softmax pick over candidate moves
  *            (temperature grows as Elo drops) plus occasional random "blunders".
  */
-export async function chooseBotMove(engine: Engine, fen: string, elo: number): Promise<string> {
+export interface BotClock {
+  /** Bot's remaining time, ms (null = no clock). */
+  timeLeftMs: number | null;
+  /** Increment per move, ms. */
+  incMs: number;
+}
+
+/** Thinking time for the cheat bot: generous without a clock, careful with one. */
+function cheatMovetime(clock?: BotClock): number {
+  if (!clock || clock.timeLeftMs === null) return 5000;
+  return Math.round(clamp(clock.timeLeftMs / 28 + clock.incMs * 0.8, 150, 6000));
+}
+
+export async function chooseBotMove(engine: Engine, fen: string, elo: number, clock?: BotClock): Promise<string> {
   const chess = new Chess(fen);
   const legal = chess.moves({ verbose: true });
   if (legal.length === 0) throw new Error("No legal moves");
   const toUci = (m: (typeof legal)[number]) => m.from + m.to + (m.promotion ?? "");
   if (legal.length === 1) return toUci(legal[0]);
 
+  if (isCheatLevel(elo)) {
+    // Cheat zone: every spare core, a big hash table and real thinking time.
+    await engine.setOption("UCI_LimitStrength", false);
+    await engine.setOption("Threads", maxThreads());
+    await engine.setOption("Hash", 128);
+    const res = await engine.search(fen, { movetime: cheatMovetime(clock), multipv: 1 });
+    return res.bestmove ?? toUci(legal[0]);
+  }
+
+  await engine.setOption("Threads", 1);
   if (elo >= SF_MIN_ELO) {
     const full = elo >= SF_MAX_ELO;
     await engine.setOption("UCI_LimitStrength", !full);

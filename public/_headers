@@ -1,0 +1,4 @@
+# Cross-origin isolation: lets the multi-threaded Stockfish use SharedArrayBuffer.
+/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp

@@ -23,7 +23,19 @@ export type SearchOptions = {
   onInfo?: (lines: EngineLine[]) => void;
 };
 
-const ENGINE_URL = "/engine/stockfish-19-lite-single.js";
+const ENGINE_SINGLE = "/engine/stockfish-19-lite-single.js";
+/** Multi-threaded build: needs a cross-origin isolated page (COOP/COEP headers) for SharedArrayBuffer. */
+const ENGINE_THREADS = "/engine/stockfish-19-lite.js";
+
+/** True when this page can run the multi-threaded engine. */
+export const canUseThreads = typeof crossOriginIsolated !== "undefined" && crossOriginIsolated && typeof SharedArrayBuffer !== "undefined";
+
+/** Threads to give a full-strength search: all cores but one, at most 8. */
+export function maxThreads(): number {
+  if (!canUseThreads) return 1;
+  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 2 : 2;
+  return Math.max(1, Math.min(8, cores - 1));
+}
 
 export class Engine {
   private worker: Worker;
@@ -35,8 +47,12 @@ export class Engine {
   /** Bumped by stop(): searches queued before a stop() are dropped instead of run. */
   private epoch = 0;
 
-  constructor() {
-    this.worker = new Worker(ENGINE_URL);
+  /** Whether this engine runs the multi-threaded build (setoption Threads has an effect). */
+  readonly threaded: boolean;
+
+  constructor(opts: { threads?: boolean } = {}) {
+    this.threaded = !!opts.threads && canUseThreads;
+    this.worker = new Worker(this.threaded ? ENGINE_THREADS : ENGINE_SINGLE);
     this.worker.onmessage = (e: MessageEvent) => {
       const line = typeof e.data === "string" ? e.data : String(e.data);
       for (const l of this.listeners) l(line);

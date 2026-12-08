@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import {
   ArrowUpDown, ChartColumn, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Crosshair, Flag, GraduationCap,
-  Handshake, Lightbulb, Pause, Play as PlayIcon, Plus, Trophy, Undo2, User, Clock as ClockIcon,
+  Handshake, Lightbulb, Pause, Play as PlayIcon, Plus, Trophy, Undo2, User, Clock as ClockIcon, Skull
 } from "lucide-react";
 import type { Arrow } from "react-chessboard";
 import { Chess, DEFAULT_POSITION } from "chess.js";
@@ -9,7 +9,7 @@ import { Board } from "../components/Board";
 import { BotAvatar } from "../components/BotAvatar";
 import { Captured } from "../components/Material";
 import { EvalBar, MoveList } from "../components/Widgets";
-import { BOT_LEVELS, chooseBotMove, levelFor } from "../engine/bot";
+import { BOT_LEVELS, CHEAT_ELO, CHEAT_LEVEL, chooseBotMove, isCheatLevel, levelFor } from "../engine/bot";
 import { chooseHumanMove, nullMoveFen } from "../engine/human";
 import { Engine } from "../engine/engine";
 import {
@@ -149,10 +149,9 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
   const coachEngine = useRef<Engine | null>(null);
   const evalCache = useRef(new Map<string, PositionEval>());
   const generation = useRef(0);
-  const botLosing = useRef(0);
 
   useEffect(() => {
-    botEngine.current = new Engine();
+    botEngine.current = new Engine({ threads: true });
     helperEngine.current = new Engine();
     coachEngine.current = new Engine();
     return () => {
@@ -203,23 +202,19 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     const timeLeft = game.clock ? game.clock[botColor] - (performance.now() - turnStart.current) : null;
     const lastTo = game.uci.length ? game.uci[game.uci.length - 1].slice(2, 4) : null;
 
-    const pickMove = game.human
+    const pickMove = game.human && !isCheatLevel(game.elo)
       ? chooseHumanMove(botEngine.current!, fen, game.elo, { ply: game.uci.length, lastMoveTo: lastTo, timeLeftMs: timeLeft })
-      : chooseBotMove(botEngine.current!, fen, game.elo).then((uci) => ({ uci, thinkMs: 350 + Math.random() * 450, evalCp: null as number | null }));
+      : chooseBotMove(botEngine.current!, fen, game.elo, { timeLeftMs: timeLeft, incMs: game.clock?.inc ?? 0 }).then((uci) => ({
+          uci,
+          thinkMs: isCheatLevel(game.elo) ? 0 : 350 + Math.random() * 450,
+          evalCp: null as number | null,
+        }));
 
     pickMove
-      .then(async ({ uci, thinkMs, evalCp }) => {
+      .then(async ({ uci, thinkMs }) => {
         const wait = thinkMs - (performance.now() - started);
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
         if (cancelled || gen !== generation.current) return;
-        // Human-like bots resign hopeless positions instead of playing them out.
-        if (game.human && evalCp !== null && game.elo >= 700) {
-          botLosing.current = evalCp < -700 ? botLosing.current + 1 : 0;
-          if (botLosing.current >= 3 && game.uci.length > 20) {
-            finish(game.player === "w" ? "1-0" : "0-1", "Бот сдался");
-            return;
-          }
-        }
         applyMove(uci);
       })
       .catch(() => {})
@@ -386,7 +381,6 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     generation.current++;
     botEngine.current?.stop();
     botEngine.current?.newGame();
-    botLosing.current = 0;
     evalCache.current.clear();
     const tc = TIME_CONTROLS.find((t) => t.id === setup.tc)?.tc ?? null;
     turnStart.current = performance.now();
@@ -402,7 +396,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     setShowBestFor(null);
     setLastDrawOffer(-99);
     setGameBoth({
-      elo: setup.elo, player, startFen: setup.startFen, uci: [], result: null, reason: "", human: setup.human,
+      elo: setup.elo, player, startFen: setup.startFen, uci: [], result: null, reason: "", human: setup.human && !isCheatLevel(setup.elo),
       clock: tc ? { w: tc.base * 60000, b: tc.base * 60000, inc: tc.inc * 1000 } : null,
     });
     setViewPly(0);
@@ -470,7 +464,9 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     const e = await evaluatePosition(eng, current.chess.fen(), 12);
     const botSign = g.player === "w" ? -1 : 1; // bot's point of view
     const botCp = e.cp * botSign;
-    const accept = botCp <= -150 || (Math.abs(botCp) <= 40 && g.uci.length >= 40);
+    const accept = isCheatLevel(g.elo)
+      ? botCp <= -150
+      : botCp <= -150 || (Math.abs(botCp) <= 40 && g.uci.length >= 40);
     if (accept) finish("1/2-1/2", "Ничья по соглашению");
     else setMessage(botCp > 40 ? "Бот отклонил ничью — он считает, что стоит лучше." : "Бот отклонил ничью — играем дальше.");
   }
@@ -518,7 +514,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
             <BotAvatar level={lvl} size={58} />
             <div>
               <div className="bot-name">
-                {lvl.name} <span className="elo-pill">{setup.elo}</span>
+                {lvl.name} <span className={"elo-pill" + (isCheatLevel(setup.elo) ? " cheat" : "")}>{isCheatLevel(setup.elo) ? "3500+" : setup.elo}</span>
               </div>
               <div className="muted small">{lvl.blurb}</div>
               {rec.w + rec.d + rec.l > 0 && (
@@ -531,10 +527,10 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
             </div>
           </div>
           <label className="lbl">
-            Рейтинг: <b>{setup.elo}</b>
+            Рейтинг: <b>{isCheatLevel(setup.elo) ? "зона чита" : setup.elo}</b>
           </label>
           <input
-            type="range" min={100} max={3200} step={50} value={setup.elo}
+            type="range" min={100} max={3200} step={50} value={Math.min(setup.elo, 3200)}
             onChange={(e) => setSetup({ ...setup, elo: Number(e.target.value) })}
           />
           <div className="level-grid">
@@ -550,6 +546,18 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
               </button>
             ))}
           </div>
+          <button
+            className={"cheat-zone" + (isCheatLevel(setup.elo) ? " active" : "")}
+            onClick={() => setSetup({ ...setup, elo: CHEAT_ELO })}
+            title={CHEAT_LEVEL.blurb}
+          >
+            <BotAvatar level={CHEAT_LEVEL} size={34} />
+            <span>
+              <b>Зона чита</b>
+              <span className="small">Чит-бот · 3500+ · все ядра процессора</span>
+            </span>
+            <Skull size={18} />
+          </button>
 
           <label className="lbl">Играю за</label>
           <div className="seg">
@@ -570,8 +578,11 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
           </div>
 
           <div className="options">
-            {check(setup.human, (v) => setSetup({ ...setup, human: v }), "Играть по-человечески",
-              "Бот ошибается как человек, думает разное время, разнообразит дебюты и сдаётся в безнадёжной позиции")}
+            {check(setup.human && !isCheatLevel(setup.elo), (v) => setSetup({ ...setup, human: v }), "Играть по-человечески",
+              isCheatLevel(setup.elo)
+                ? "В зоне чита бот всегда играет в полную силу"
+                : "Бот ошибается как человек, думает разное время, разнообразит дебюты и бьётся до конца",
+              isCheatLevel(setup.elo))}
             {check(coach, setCoach, "Режим тренера",
               "Оценка каждого вашего хода, лучший ход после ошибки, подсказки и угрозы")}
             {check(pauseOnMistake, setPauseOnMistake, "Останавливаться при ошибке",
@@ -639,7 +650,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
           {isBot ? <BotAvatar level={lvl} size={28} /> : <span className="me-avatar"><User size={18} /></span>}
           <span className="pinfo">
             <span>
-              {isBot ? lvl.name : "Вы"} {isBot && <span className="elo-pill">{game.elo}</span>}
+              {isBot ? lvl.name : "Вы"} {isBot && <span className={"elo-pill" + (isCheatLevel(game.elo) ? " cheat" : "")}>{isCheatLevel(game.elo) ? "3500+" : game.elo}</span>}
               {isBot && game.human && <span className="tag">человечный</span>}
             </span>
             <Captured chess={current!.chess} side={side} />

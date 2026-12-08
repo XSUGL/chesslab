@@ -64,6 +64,7 @@ export async function chooseHumanMove(
   const toUci = (m: Move) => m.from + m.to + (m.promotion ?? "");
 
   await engine.setOption("UCI_LimitStrength", false);
+  await engine.setOption("Threads", 1);
   const depth = Math.round(clamp(3 + elo / 280, 4, 14));
   const multipv = Math.min(8, legal.length);
   let res = await engine.search(fen, { depth, multipv });

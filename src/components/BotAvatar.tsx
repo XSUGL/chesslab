@@ -11,11 +11,18 @@ function tierColor(elo: number) {
 }
 
 export function BotAvatar({ level, size = 56 }: { level: BotLevel; size?: number }) {
-  const Piece = defaultPieces["w" + level.piece];
+  const cheat = level.elo >= 3500; // «Зона чита»: black king on a neon background
+  const Piece = defaultPieces[(cheat ? "b" : "w") + level.piece];
   return (
     <span
-      className="bot-avatar"
-      style={{ width: size, height: size, background: `linear-gradient(160deg, ${tierColor(level.elo)}, #1f1e1c)` }}
+      className={"bot-avatar" + (cheat ? " cheat" : "")}
+      style={{
+        width: size,
+        height: size,
+        background: cheat
+          ? "linear-gradient(160deg, #ff2d55, #7a2cff)"
+          : `linear-gradient(160deg, ${tierColor(level.elo)}, #1f1e1c)`,
+      }}
     >
       <Piece svgStyle={{ width: size * 0.82, height: size * 0.82 }} />
     </span>
