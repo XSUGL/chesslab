@@ -65,13 +65,13 @@ export async function chooseHumanMove(
 
   await engine.setOption("UCI_LimitStrength", false);
   await engine.setOption("Threads", 1);
-  const depth = Math.round(clamp(3 + elo / 280, 4, 14));
-  const multipv = Math.min(8, legal.length);
+  const depth = Math.round(clamp(3 + elo / 280, 4, 12));
+  const multipv = Math.min(elo >= 1800 ? 5 : 7, legal.length);
   let res = await engine.search(fen, { depth, multipv });
   // With a big edge, look deeper so even weak bots can actually convert (find the mating net).
   const first = res.lines[0];
-  if (first && depth < 12 && (first.mate !== undefined ? first.mate > 0 : (first.cp ?? 0) > 500)) {
-    res = await engine.search(fen, { depth: 12, multipv });
+  if (first && depth < 11 && (first.mate !== undefined ? first.mate > 0 : (first.cp ?? 0) > 500)) {
+    res = await engine.search(fen, { depth: 11, multipv: Math.min(multipv, 4) });
   }
   const lines = res.lines.filter((l) => l.pv.length);
   if (!lines.length) {
@@ -131,13 +131,14 @@ export async function chooseHumanMove(
   }
 
   // ---- think time ----
-  const base = byElo(elo, [[250, 1500], [1200, 2200], [2000, 2800], [3000, 3200]]);
-  let think = base * (0.6 + Math.random() * 0.8) * (0.7 + Math.min(close, 6) * 0.15);
-  if (ctx.ply < 8) think *= 0.35; // openings are played from memory
-  if (legal.length === 1) think = 300 + Math.random() * 300;
-  else if (pick.move.captured && ctx.lastMoveTo === pick.move.to) think = 400 + Math.random() * 600; // recapture
+  // Feels human (longer when there's a real choice) but never drags: roughly 0.4–2.5 s.
+  const base = byElo(elo, [[250, 650], [1200, 900], [2000, 1150], [3000, 1300]]);
+  let think = base * (0.6 + Math.random() * 0.8) * (0.7 + Math.min(close, 6) * 0.12);
+  if (ctx.ply < 8) think *= 0.45; // openings are played from memory
+  if (legal.length === 1) think = 250 + Math.random() * 250;
+  else if (pick.move.captured && ctx.lastMoveTo === pick.move.to) think = 300 + Math.random() * 400; // recapture
   if (ctx.timeLeftMs != null) think = Math.min(think, ctx.timeLeftMs / 25);
-  think = clamp(think, 250, 9000);
+  think = clamp(think, 200, 2500);
 
   return { uci: pick.uci, thinkMs: think, evalCp: clamp(lineToCp(lines[0]), -20000, 20000) };
 }

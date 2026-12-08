@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { CLASS_INFO, formatEval, winPct, type AnalyzedMove } from "../lib/analysis";
 
 export function EvalBar({ cp, mate, orientation }: { cp: number; mate?: number; orientation: "white" | "black" }) {
@@ -26,6 +27,18 @@ export function MoveList({
   onSelect: (ply: number) => void;
   startsWithBlack?: boolean;
 }) {
+  // Keep the current move visible by scrolling the list itself — never the page
+  // (scrollIntoView also scrolled the whole page down on narrow screens).
+  const boxRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const box = boxRef.current;
+    const el = box?.querySelector<HTMLElement>(".mv.active");
+    if (!box || !el) return;
+    const b = box.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.top < b.top) box.scrollTop -= b.top - r.top + 4;
+    else if (r.bottom > b.bottom) box.scrollTop += r.bottom - b.bottom + 4;
+  }, [current, moves.length]);
   const rows: { no: number; w?: { m: SimpleMove; ply: number }; b?: { m: SimpleMove; ply: number } }[] = [];
   let ply = 0;
   let no = 1;
@@ -46,7 +59,6 @@ export function MoveList({
       <button
         className={"mv" + (c.ply === current ? " active" : "")}
         onClick={() => onSelect(c.ply)}
-        ref={c.ply === current ? (el) => el?.scrollIntoView({ block: "nearest" }) : undefined}
       >
         {c.m.classification && (
           <span className="mv-dot" style={{ background: CLASS_INFO[c.m.classification].color }}>
@@ -59,7 +71,7 @@ export function MoveList({
       <span className="mv empty">…</span>
     );
   return (
-    <div className="move-list">
+    <div className="move-list" ref={boxRef}>
       {rows.length === 0 && <div className="muted small">Ходов пока нет</div>}
       {rows.map((r) => (
         <div className="mv-row" key={r.no}>

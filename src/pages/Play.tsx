@@ -93,6 +93,32 @@ function fmtClock(ms: number) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+/**
+ * A chess clock that ticks on its own. Only this small element re-renders while time runs —
+ * the page (and the board) used to re-render 10 times a second.
+ */
+function ClockView({ ms, running, paused, since, pausedAt }: {
+  ms: number;
+  running: boolean;
+  paused: boolean;
+  since: React.RefObject<number>;
+  pausedAt: React.RefObject<number | null>;
+}) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!running || paused) return;
+    const id = setInterval(() => tick((x) => x + 1), 100);
+    return () => clearInterval(id);
+  }, [running, paused]);
+  const end = pausedAt.current ?? performance.now();
+  const left = ms - (running ? end - since.current : 0);
+  return (
+    <span className={"clock" + (running ? " running" : "") + (left < 20000 ? " low" : "")}>
+      <ClockIcon size={14} /> {fmtClock(left)}
+    </span>
+  );
+}
+
 function plural(n: number, one: string, few: string, many: string) {
   const m10 = n % 10, m100 = n % 100;
   const w = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
@@ -145,7 +171,6 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
   // Clock
   const turnStart = useRef(performance.now());
   const pausedAt = useRef<number | null>(null);
-  const [now, setNow] = useState(() => performance.now());
 
   const botEngine = useRef<Engine | null>(null);
   const helperEngine = useRef<Engine | null>(null);
@@ -217,7 +242,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
       ? chooseHumanMove(botEngine.current!, fen, game.elo, { ply: game.uci.length, lastMoveTo: lastTo, timeLeftMs: timeLeft })
       : chooseBotMove(botEngine.current!, fen, game.elo, { timeLeftMs: timeLeft, incMs: game.clock?.inc ?? 0 }).then((uci) => ({
           uci,
-          thinkMs: isCheatLevel(game.elo) ? 0 : 350 + Math.random() * 450,
+          thinkMs: isCheatLevel(game.elo) ? 0 : 250 + Math.random() * 350,
           evalCp: null as number | null,
         }));
 
@@ -261,16 +286,17 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
   // ---- clock ticking & flag fall ----
   useEffect(() => {
     if (!game?.clock || game.result) return;
+    const startTurn = new Chess(game.startFen).turn();
     const id = setInterval(() => {
       const t = performance.now();
-      setNow(t);
       const g = gameRef.current;
       if (!g?.clock || g.result || pausedAt.current !== null) return;
-      const turn = replay(g.startFen, g.uci).chess.turn();
+      // Side to move from the move count — no need to replay the whole game every tick.
+      const turn: Color = (g.uci.length % 2 === 0) === (startTurn === "w") ? "w" : "b";
       if (g.clock[turn] - (t - turnStart.current) <= 0) {
         finish(turn === "w" ? "0-1" : "1-0", turn === g.player ? "Время вышло" : "У бота вышло время");
       }
-    }, 100);
+    }, 200);
     return () => clearInterval(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [game?.clock, game?.result]);
@@ -621,7 +647,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
               <BotAvatar level={CHEAT_LEVEL} size={34} />
               <span>
                 <b>Зона чита</b>
-                <span className="small">Чит-бот · 3500+ · все ядра процессора</span>
+                <span className="small">Чит-бот · 3500+ · многопоточный</span>
               </span>
               <Skull size={18} />
             </button>
@@ -743,11 +769,6 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
   const botColor: Color = game.player === "w" ? "b" : "w";
   const myTurn = atLatest && !result && turn === game.player;
 
-  const clockMs = (c: Color) => {
-    if (!game.clock) return 0;
-    const running = !result && turn === c && pausedAt.current === null;
-    return game.clock[c] - (running ? now - turnStart.current : 0);
-  };
 
   // Board decorations
   const arrows: Arrow[] = [];
@@ -786,9 +807,13 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
           {isBot && thinking && <span className="thinking">думает…</span>}
           {!isBot && myTurn && !game.clock && <span className="your-move">ваш ход</span>}
           {game.clock && (
-            <span className={"clock" + (turn === side && !result ? " running" : "") + (clockMs(side) < 20000 ? " low" : "")}>
-              <ClockIcon size={14} /> {fmtClock(clockMs(side))}
-            </span>
+            <ClockView
+              ms={game.clock[side]}
+              running={!result && turn === side}
+              paused={paused || waitingForReview}
+              since={turnStart}
+              pausedAt={pausedAt}
+            />
           )}
         </span>
       </div>

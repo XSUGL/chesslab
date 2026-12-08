@@ -28,7 +28,7 @@ export const CHEAT_LEVEL: BotLevel = {
   elo: CHEAT_ELO,
   name: "Чит-бот",
   piece: "K",
-  blurb: "Зона чита: Stockfish на всех ядрах процессора, думает до 5 секунд. Обыграть почти невозможно",
+  blurb: "Зона чита: многопоточный Stockfish, отвечает за 1–2 секунды. Обыграть почти невозможно",
 };
 export const isCheatLevel = (elo: number) => elo >= CHEAT_ELO;
 
@@ -38,7 +38,7 @@ export const GOD_LEVEL: BotLevel = {
   elo: GOD_ELO,
   name: "Бог шахмат",
   piece: "K",
-  blurb: "Полный Stockfish 19 с большой нейросетью на всех ядрах, думает до 10 секунд. Скачивается один раз (~95 МБ)",
+  blurb: "Полный Stockfish 19 с большой нейросетью, думает до 3 секунд. Скачивается один раз (~95 МБ)",
 };
 export const isGodLevel = (elo: number) => elo >= GOD_ELO;
 
@@ -70,10 +70,10 @@ export interface BotClock {
   incMs: number;
 }
 
-/** Thinking time for the cheat zone: generous without a clock, careful with one. */
+/** Thinking time for the cheat zone: quick without a clock (still far beyond any human), careful with one. */
 function cheatMovetime(clock: BotClock | undefined, god: boolean): number {
-  if (!clock || clock.timeLeftMs === null) return god ? 10000 : 5000;
-  return Math.round(clamp(clock.timeLeftMs / 26 + clock.incMs * 0.85, 150, god ? 15000 : 6000));
+  if (!clock || clock.timeLeftMs === null) return god ? 3000 : 1500;
+  return Math.round(clamp(clock.timeLeftMs / 30 + clock.incMs * 0.8, 150, god ? 5000 : 2500));
 }
 
 /** Transposition table size: bigger for the full engine, but careful on low-memory devices. */
@@ -96,9 +96,10 @@ export async function chooseBotMove(engine: Engine, fen: string, elo: number, cl
     // Cheat zone: every spare core, a big hash table and real thinking time.
     await engine.setOption("UCI_LimitStrength", false);
     const god = isGodLevel(elo) && engine.full;
-    await engine.setOption("Threads", maxThreads());
+    await engine.setOption("Threads", maxThreads(god ? "god" : "cheat"));
     await engine.setOption("Hash", hashMb(god));
-    const res = await engine.search(fen, { movetime: cheatMovetime(clock, god), multipv: 1 });
+    // Depth cap: easy positions (openings, recaptures) are answered right away instead of using the full time.
+    const res = await engine.search(fen, { movetime: cheatMovetime(clock, god), depth: god ? 30 : 24, multipv: 1 });
     return res.bestmove ?? toUci(legal[0]);
   }
 
@@ -108,7 +109,7 @@ export async function chooseBotMove(engine: Engine, fen: string, elo: number, cl
     await engine.setOption("UCI_LimitStrength", !full);
     if (!full) await engine.setOption("UCI_Elo", clamp(Math.round(elo), 1320, SF_MAX_ELO));
     // Stronger bots think a little longer.
-    const movetime = Math.round(clamp(200 + (elo - 1350) * 0.6, 250, 1500));
+    const movetime = Math.round(clamp(150 + (elo - 1350) * 0.4, 200, 900));
     const res = await engine.search(fen, { movetime, multipv: 1 });
     return res.bestmove ?? toUci(legal[0]);
   }

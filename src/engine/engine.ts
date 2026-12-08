@@ -30,11 +30,17 @@ const ENGINE_THREADS = "/engine/stockfish-19-lite.js";
 /** True when this page can run the multi-threaded engine. */
 export const canUseThreads = typeof crossOriginIsolated !== "undefined" && crossOriginIsolated && typeof SharedArrayBuffer !== "undefined";
 
-/** Threads to give a full-strength search: all cores but one, at most 8. */
-export function maxThreads(): number {
+/**
+ * Threads for a full-strength search. Deliberately not every core: using them all made laptops run hot
+ * and loud, while the strength gained from the extra threads is small at these think times.
+ * - cheat bot: half the cores, at most 4
+ * - full engine («Бог шахмат»): all but two cores, at most 6
+ */
+export function maxThreads(kind: "cheat" | "god" = "cheat"): number {
   if (!canUseThreads) return 1;
   const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 2 : 2;
-  return Math.max(1, Math.min(8, cores - 1));
+  const n = kind === "god" ? Math.min(6, cores - 2) : Math.min(4, Math.floor(cores / 2));
+  return Math.max(1, n);
 }
 
 export class Engine {
