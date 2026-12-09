@@ -85,6 +85,9 @@ export function accuracyToElo(acc: number): number {
   return 3200;
 }
 
+/** The accuracy scale can't tell the strongest players apart, so it stops at "3000+". */
+export const eloLabel = (elo: number) => (elo >= 3000 ? "3000+" : String(elo));
+
 export function uciToSan(fen: string, uci: string | null): string | null {
   if (!uci) return null;
   try {

@@ -1,5 +1,5 @@
 import { Chess } from "chess.js";
-import { Engine, choiceScore, mateInOneChance, threadsFor, type GameHistory, type Power } from "./engine";
+import { Engine, choiceScore, mateInOneChance, threadsFor, type GameHistory, type Power, type SearchResult } from "./engine";
 
 export type BotPiece = "P" | "N" | "B" | "R" | "Q" | "K";
 export type BotLevel = { elo: number; name: string; piece: BotPiece; blurb: string };
@@ -71,12 +71,55 @@ export interface BotContext {
   power?: Power;
 }
 
-/** Cheat-zone thinking time without a clock, ms. */
+/** Cheat-zone thinking time per move, ms (without a clock, or the ceiling with one). */
 const THINK_MS: Record<Power, { cheat: number; god: number }> = {
-  fast: { cheat: 1500, god: 3000 },
-  strong: { cheat: 5000, god: 10000 },
-  max: { cheat: 15000, god: 30000 },
+  fast: { cheat: 700, god: 1000 },
+  strong: { cheat: 1800, god: 2500 },
+  max: { cheat: 5000, god: 7000 },
 };
+
+/**
+ * Time for one move with a clock. Deliberately simple: a small fixed share of what is left plus most of
+ * the increment, so even a 200-move game without increment can't run out. Stockfish's own time
+ * management spends freely early on and doesn't know about browser delays between moves.
+ */
+export function moveBudget(left: number, inc: number, think: number): number {
+  const LAG = 120; // messages to the worker, drawing the board
+  const reserve = inc ? 0 : Math.min(left * 0.4, 30_000); // for a long endgame played on lag alone
+  const safe = (left - reserve) / 60 + inc * 0.7 - LAG;
+  return Math.round(clamp(safe, 15, Math.min(think, Math.max(15, left / 8))));
+}
+
+/** Longest think on the opponent's time, ms. Capped so a player who walks away doesn't come back to a hot laptop. */
+const PONDER_MS: Record<Power, number> = { fast: 0, strong: 8000, max: 30000 };
+
+type PonderJob = { key: string; since: number; result: Promise<SearchResult> };
+/** The reply each engine expects after its last move, and the search running on that guess. */
+const expectedReply = new WeakMap<Engine, string>();
+const pondering = new WeakMap<Engine, PonderJob>();
+const gameKey = (h: GameHistory) => h.startFen + "|" + h.moves.join(" ");
+
+/**
+ * Keep thinking while the opponent does: assume the expected reply and search the position after it.
+ * If the guess was right, that search simply becomes the next move (see strongestMove) — the bot
+ * answers at once and from a deep search. If not, at least the hash table is warm.
+ */
+export function ponder(engine: Engine, elo: number, power: Power, history: GameHistory): void {
+  const ms = PONDER_MS[power];
+  const guess = expectedReply.get(engine);
+  if (!isCheatLevel(elo) || !ms || !guess) return;
+  const c = new Chess(history.startFen);
+  try {
+    for (const u of [...history.moves, guess]) c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+  } catch {
+    return;
+  }
+  if (c.isGameOver()) return;
+  const next = { startFen: history.startFen, moves: [...history.moves, guess] };
+  const result = engine.search(c.fen(), { history: next, multipv: 1, movetime: ms });
+  result.catch(() => undefined);
+  pondering.set(engine, { key: gameKey(next), since: performance.now(), result });
+}
 
 /** Transposition table size: bigger for the full engine, but careful on low-memory devices. */
 function hashMb(god: boolean, power: Power): number {
@@ -87,40 +130,117 @@ function hashMb(god: boolean, power: Power): number {
   return power === "max" ? 512 : 256;
 }
 
+/** Position identity for repetitions: everything but the move counters. */
+const posKey = (fen: string) => fen.split(" ").slice(0, 4).join(" ");
+
+/** Positions that have already occurred in this game. */
+function seenPositions(history?: GameHistory): Set<string> {
+  const seen = new Set<string>();
+  if (!history) return seen;
+  const c = new Chess(history.startFen);
+  seen.add(posKey(c.fen()));
+  for (const u of history.moves) {
+    c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] });
+    seen.add(posKey(c.fen()));
+  }
+  return seen;
+}
+
+/** How much worse (centipawns) a move may be if it keeps the game alive instead of drawing on the spot. */
+const DRAW_AVERSION = 15;
+
+/**
+ * Best move with an aversion to draws. Stockfish 19 has no "contempt" option: at 0.00 it is happy to
+ * repeat moves. So only when its choice repeats a position or draws outright, look for a playable
+ * alternative. (Steering away from trades as well was tried: it lost so much strength that the bot
+ * drew five times as often.)
+ */
+async function strongestMove(engine: Engine, chess: Chess, budget: number, history?: GameHistory, hit?: PonderJob): Promise<string> {
+  const fen = chess.fen();
+  const legal = chess.moves({ verbose: true });
+  const started = performance.now();
+  let stopped = false;
+  let lastBest = "";
+  let stableSince = 0;
+  const halt = () => {
+    if (stopped) return;
+    stopped = true;
+    engine.stop();
+  };
+  const think = () => engine.search(fen, {
+    history,
+    multipv: 1,
+    movetime: budget,
+    onInfo: ([best]) => {
+      if (!best) return;
+      if (best.pv[0] !== lastBest) {
+        lastBest = best.pv[0];
+        stableSince = best.depth;
+      }
+      // A short forced mate, searched well past its length: nothing left to think about.
+      if (best.mate !== undefined) {
+        if (best.mate > 0 && best.depth >= best.mate * 2 + 8) halt();
+        return;
+      }
+      // The same move for many depths in a clearly decided position: no point in waiting.
+      const spent = performance.now() - started;
+      if (spent > budget * 0.35 && best.depth >= 18 && best.depth - stableSince >= 8 && Math.abs(best.cp ?? 0) > 250) halt();
+    },
+  });
+  let res: SearchResult;
+  if (hit) {
+    // The opponent's thinking time already counts towards this move.
+    const left = budget - (started - hit.since);
+    if (left > 0) await Promise.race([hit.result, new Promise((r) => setTimeout(r, left))]);
+    engine.stop();
+    res = await hit.result;
+    if (!res.bestmove) res = await think();
+  } else res = await think();
+  const main = res.lines[0];
+  const best = res.bestmove ?? legal[0].from + legal[0].to + (legal[0].promotion ?? "");
+  expectedReply.delete(engine);
+  if (main?.pv[0] === best && main.pv[1]) expectedReply.set(engine, main.pv[1]);
+  if (!main || main.mate !== undefined || Math.abs(main.cp ?? 0) > 60) return best;
+
+  const seen = seenPositions(history);
+  const alive = legal.filter((m) => !seen.has(posKey(m.after)) && !new Chess(m.after).isDraw()).map((m) => m.from + m.to + (m.promotion ?? ""));
+  if (alive.includes(best) || !alive.length) return best;
+  const alt = await engine.search(fen, { history, multipv: 1, movetime: Math.max(15, Math.round(budget * 0.6)), searchmoves: alive });
+  const line = alt.lines[0];
+  if (!alt.bestmove || !line || choiceScore(line) < -DRAW_AVERSION) return best;
+  expectedReply.delete(engine);
+  if (line.pv[1]) expectedReply.set(engine, line.pv[1]);
+  return alt.bestmove;
+}
+
 export async function chooseBotMove(engine: Engine, fen: string, elo: number, ctx: BotContext = {}): Promise<string> {
+  const job = pondering.get(engine);
+  pondering.delete(engine);
+  const hit = job && ctx.history && job.key === gameKey(ctx.history) ? job : undefined;
+  if (job && !hit) engine.stop();
   const chess = new Chess(fen);
   const legal = chess.moves({ verbose: true });
   if (legal.length === 0) throw new Error("No legal moves");
   const toUci = (m: (typeof legal)[number]) => m.from + m.to + (m.promotion ?? "");
-  if (legal.length === 1) return toUci(legal[0]);
+  if (legal.length === 1) {
+    if (hit) engine.stop();
+    expectedReply.delete(engine);
+    return toUci(legal[0]);
+  }
   const { history } = ctx;
 
   if (isCheatLevel(elo)) {
     const god = isGodLevel(elo) && engine.full;
     const power = ctx.power ?? "strong";
     const think = THINK_MS[power][god ? "god" : "cheat"];
-    await engine.setOption("UCI_LimitStrength", false);
-    await engine.setOption("Threads", threadsFor(power));
-    await engine.setOption("Hash", hashMb(god, power));
-    await engine.setOption("Move Overhead", 150); // browser + UI latency, so it never loses on time
     const c = ctx.clock;
-    const own = c ? c[chess.turn()] : null;
-    let stopped = false;
-    const res = await engine.search(fen, {
-      history,
-      multipv: 1,
-      // With a clock Stockfish manages its own time, but never sinks a big share of it into a single move.
-      movetime: own === null ? think : Math.max(50, Math.round(Math.min(think, own / 15 + c!.inc))),
-      clock: c ? { wtime: c.w, btime: c.b, winc: c.inc, binc: c.inc } : undefined,
-      onInfo: ([best]) => {
-        // A short forced mate, searched well past its length: nothing left to think about.
-        if (!stopped && best?.mate !== undefined && best.mate > 0 && best.depth >= best.mate * 2 + 8) {
-          stopped = true;
-          engine.stop();
-        }
-      },
-    });
-    return res.bestmove ?? toUci(legal[0]);
+    const budget = c ? moveBudget(c[chess.turn()], c.inc, think) : think;
+    if (!hit) {
+      await engine.setOption("UCI_LimitStrength", false);
+      await engine.setOption("Threads", threadsFor(power));
+      await engine.setOption("Hash", hashMb(god, power));
+    }
+    return strongestMove(engine, chess, budget, history, hit);
   }
 
   await engine.setOption("Threads", 1);
@@ -128,8 +248,11 @@ export async function chooseBotMove(engine: Engine, fen: string, elo: number, ct
     const full = elo >= SF_MAX_ELO;
     await engine.setOption("UCI_LimitStrength", !full);
     if (!full) await engine.setOption("UCI_Elo", clamp(Math.round(elo), 1320, SF_MAX_ELO));
-    // Stronger bots think a little longer.
-    const movetime = Math.round(clamp(150 + (elo - 1350) * 0.4, 200, 900));
+    // Stronger bots think a little longer, but never at the expense of the clock.
+    const think = Math.round(clamp(150 + (elo - 1350) * 0.4, 200, 900));
+    const c = ctx.clock;
+    const movetime = c ? moveBudget(c[chess.turn()], c.inc, think) : think;
+    if (full) return strongestMove(engine, chess, movetime, history);
     const res = await engine.search(fen, { history, movetime, multipv: 1 });
     return res.bestmove ?? toUci(legal[0]);
   }

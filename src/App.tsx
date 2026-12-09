@@ -4,21 +4,23 @@ import { Play } from "./pages/Play";
 import { Analysis } from "./pages/Analysis";
 import { Editor } from "./pages/Editor";
 import { Home } from "./pages/Home";
+import { Learn } from "./pages/Learn";
 import { SettingsMenu } from "./components/SettingsMenu";
 
-export type Page = "home" | "play" | "analysis" | "editor";
-export type NavPayload = { fen?: string; pgn?: string };
+export type Page = "home" | "play" | "learn" | "analysis" | "editor";
+export type NavPayload = { fen?: string; pgn?: string; elo?: number };
 export type Nav = (page: Page, payload?: NavPayload) => void;
 
 const PAGES: { id: Page; label: string }[] = [
   { id: "play", label: "Играть" },
+  { id: "learn", label: "Обучение" },
   { id: "analysis", label: "Анализ" },
   { id: "editor", label: "Расстановка" },
 ];
 
 function pageFromHash(): Page {
   const h = location.hash.replace("#/", "").replace("#", "") as Page;
-  return ["home", "play", "analysis", "editor"].includes(h) ? h : "home";
+  return ["home", "play", "learn", "analysis", "editor"].includes(h) ? h : "home";
 }
 
 const Knight = defaultPieces.wN;
@@ -61,7 +63,8 @@ export default function App() {
       </header>
       <main>
         {page === "home" && <Home nav={nav} />}
-        {page === "play" && <Play key={"play" + (payload.fen ? payload.n : "")} nav={nav} initialFen={payload.fen} />}
+        {page === "play" && <Play key={"play" + (payload.fen || payload.elo ? payload.n : "")} nav={nav} initialFen={payload.fen} initialElo={payload.elo} />}
+        {page === "learn" && <Learn key={"learn" + payload.n} nav={nav} />}
         {page === "analysis" && <Analysis key={"an" + (payload.pgn ? payload.n : "")} nav={nav} initialPgn={payload.pgn} />}
         {page === "editor" && <Editor key={"ed" + (payload.fen ? payload.n : "")} nav={nav} initialFen={payload.fen} />}
       </main>

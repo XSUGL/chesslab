@@ -10,7 +10,7 @@ import { BotAvatar } from "../components/BotAvatar";
 import { Captured } from "../components/Material";
 import { EvalBar, MoveList } from "../components/Widgets";
 import {
-  BOT_LEVELS, CHEAT_ELO, CHEAT_LEVEL, GOD_ELO, GOD_LEVEL, chooseBotMove, isCheatLevel, isGodLevel, levelFor,
+  BOT_LEVELS, CHEAT_ELO, CHEAT_LEVEL, GOD_ELO, GOD_LEVEL, chooseBotMove, isCheatLevel, isGodLevel, levelFor, ponder,
 } from "../engine/bot";
 import { deleteBigEngine, isBigEngineCached, prepareBigEngine, type DownloadProgress } from "../engine/bigEngine";
 import { chooseHumanMove, nullMoveFen } from "../engine/human";
@@ -19,6 +19,7 @@ import {
   CLASS_INFO, classify, evaluatePosition, moveAccuracy, uciToSan, winPct, type MoveClass, type PositionEval,
 } from "../lib/analysis";
 import { loadSavedGames, playSound, recordToPgn, saveGame, soundForSan } from "../lib/game";
+import { plural } from "../lib/plural";
 import type { Nav } from "../App";
 
 type Color = "w" | "b";
@@ -46,9 +47,9 @@ type Setup = {
 };
 
 const POWERS: { id: Power; label: string; hint: string }[] = [
-  { id: "fast", label: "Быстро", hint: "Чит-бот ~1,5 с, Бог ~3 с на ход. Меньше всего греет ноутбук" },
-  { id: "strong", label: "Сильно", hint: "Чит-бот ~5 с, Бог ~10 с на ход" },
-  { id: "max", label: "Максимум", hint: "Чит-бот ~15 с, Бог ~30 с на ход, почти все ядра. Ноутбук будет греться" },
+  { id: "fast", label: "Быстро", hint: "До 1 с на ход. Меньше всего греет ноутбук" },
+  { id: "strong", label: "Сильно", hint: "Чит-бот ~2 с, Бог ~2,5 с на ход, думает и во время вашего хода" },
+  { id: "max", label: "Максимум", hint: "Чит-бот ~5 с, Бог ~7 с на ход и всё время вашего хода, почти все ядра. Ноутбук будет греться" },
 ];
 
 type Game = {
@@ -128,12 +129,6 @@ function ClockView({ ms, running, paused, since, pausedAt }: {
   );
 }
 
-function plural(n: number, one: string, few: string, many: string) {
-  const m10 = n % 10, m100 = n % 100;
-  const w = m10 === 1 && m100 !== 11 ? one : m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14) ? few : many;
-  return `${n} ${w}`;
-}
-
 function recordVs(elo: number) {
   const r = { w: 0, d: 0, l: 0 };
   for (const g of loadSavedGames()) {
@@ -147,7 +142,7 @@ function recordVs(elo: number) {
   return r;
 }
 
-export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
+export function Play({ nav, initialFen, initialElo }: { nav: Nav; initialFen?: string; initialElo?: number }) {
   const saved = useMemo<Omit<Setup, "startFen">>(() => {
     try {
       return { ...DEFAULT_SETUP, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}") };
@@ -155,7 +150,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
       return DEFAULT_SETUP;
     }
   }, []);
-  const [setup, setSetup] = useState<Setup>({ ...saved, startFen: initialFen ?? DEFAULT_POSITION });
+  const [setup, setSetup] = useState<Setup>({ ...saved, ...(initialElo ? { elo: initialElo } : {}), startFen: initialFen ?? DEFAULT_POSITION });
   const [game, setGame] = useState<Game | null>(null);
   const gameRef = useRef<Game | null>(null);
   const [viewPly, setViewPly] = useState(0);
@@ -264,6 +259,8 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
         if (wait > 0) await new Promise((r) => setTimeout(r, wait));
         if (cancelled || gen !== generation.current) return;
         applyMove(uci);
+        const g = gameRef.current;
+        if (g && !g.result) ponder(botEngine.current!, g.elo, g.power, { startFen: g.startFen, moves: g.uci });
       })
       .catch(() => {})
       .finally(() => {
@@ -687,7 +684,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
                 ))}
               </div>
               <div className="muted small">
-                {POWERS.find((p) => p.id === setup.power)?.hint}. С часами бот сам распределяет время.
+                {POWERS.find((p) => p.id === setup.power)?.hint}. С часами ходит ещё быстрее и бережёт время.
               </div>
             </>
           )}

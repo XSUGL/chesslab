@@ -1,5 +1,5 @@
 import { Board } from "../components/Board";
-import { Bot, Camera, ChartLine, GraduationCap, Search, SlidersHorizontal } from "lucide-react";
+import { Bot, BookOpen, Camera, ChartLine, GraduationCap, Search, SlidersHorizontal } from "lucide-react";
 import type { Nav } from "../App";
 
 const DEMO_FEN = "r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 1 5";
@@ -23,6 +23,9 @@ export function Home({ nav }: { nav: Nav }) {
             <button className="btn big" onClick={() => nav("analysis")}>
               <Search size={20} /> Анализ партии
             </button>
+            <button className="btn big" onClick={() => nav("learn")}>
+              <BookOpen size={20} /> Учиться
+            </button>
           </div>
         </div>
         <div className="hero-board">
@@ -31,6 +34,11 @@ export function Home({ nav }: { nav: Nav }) {
       </section>
 
       <section className="features">
+        <button className="feature wide" onClick={() => nav("learn")}>
+          <div className="f-icon"><BookOpen /></div>
+          <h3>Обучение от нуля</h3>
+          <p>7 ступеней: от «как ходит конь» до уровня мастера. Уроки на доске, задачи с рейтингом, экзамены и повторение ошибок.</p>
+        </button>
         <button className="feature" onClick={() => nav("play")}>
           <div className="f-icon"><SlidersHorizontal /></div>
           <h3>Бот с выбором Elo</h3>

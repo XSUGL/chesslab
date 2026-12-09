@@ -16,9 +16,11 @@ export type BoardProps = {
   /** Extra square highlights (e.g. hint: "move this piece"). */
   highlights?: Record<string, CSSProperties>;
   id?: string;
+  /** Replaces the usual "select a piece" behaviour of clicks (e.g. "mark the squares" exercises). */
+  onSquare?: (square: string) => void;
 };
 
-export function Board({ fen, orientation, movable, onMove, lastMove, arrows, badge, highlights, id }: BoardProps) {
+export function Board({ fen, orientation, movable, onMove, lastMove, arrows, badge, highlights, id, onSquare }: BoardProps) {
   const settings = useSettings();
   const theme = BOARD_THEMES[settings.theme] ?? BOARD_THEMES.green;
   const [selected, setSelected] = useState<string | null>(null);
@@ -77,6 +79,7 @@ export function Board({ fen, orientation, movable, onMove, lastMove, arrows, bad
   }
 
   const onSquareClick = ({ square, piece }: { square: string; piece: { pieceType: string } | null }) => {
+    if (onSquare) return onSquare(square);
     if (selected && legalTargets.includes(square)) {
       tryMove(selected, square);
       setSelected(null);

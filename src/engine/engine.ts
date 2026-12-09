@@ -32,6 +32,8 @@ export type SearchOptions = {
   history?: GameHistory;
   /** Both clocks (ms): the engine then manages its own time. */
   clock?: { wtime: number; btime: number; winc: number; binc: number };
+  /** Search only these root moves (UCI). */
+  searchmoves?: string[];
   /** Called on every info update with the current lines (for live display). */
   onInfo?: (lines: EngineLine[]) => void;
 };
@@ -195,6 +197,7 @@ export class Engine {
           for (const [k, v] of Object.entries(opts.clock)) go.push(k, String(Math.max(k.endsWith("time") ? 1 : 0, Math.round(v))));
         }
         if (!opts.depth && !opts.movetime && !opts.clock) go.push("depth", "12");
+        if (opts.searchmoves?.length) go.push("searchmoves", ...opts.searchmoves);
         this.send(go.join(" "));
       });
     });

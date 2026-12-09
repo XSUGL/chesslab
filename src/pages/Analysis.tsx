@@ -5,7 +5,7 @@ import type { Arrow } from "react-chessboard";
 import { Board } from "../components/Board";
 import { EvalBar, EvalGraph, MoveList } from "../components/Widgets";
 import { Engine, lineToCp, type EngineLine } from "../engine/engine";
-import { analyzeGame, CLASS_INFO, formatEval, type GameAnalysis, type MoveClass } from "../lib/analysis";
+import { analyzeGame, CLASS_INFO, eloLabel, formatEval, type GameAnalysis, type MoveClass } from "../lib/analysis";
 import { parseGameInput, type GameRecord } from "../lib/game";
 import { GameLoader } from "./GameLoader";
 import type { Nav } from "../App";
@@ -370,9 +370,9 @@ function Summary({ a, white, black }: { a: GameAnalysis; white: string; black: s
             <td>{a.accuracy.b.toFixed(1)}</td>
           </tr>
           <tr>
-            <td title="Очень приблизительная оценка по точности">Рейтинг партии ≈</td>
-            <td>{a.estElo.w}</td>
-            <td>{a.estElo.b}</td>
+            <td title="Приблизительная оценка по точности ходов. Выше 3000 она не различает силу: проверяющий движок сам слабее.">Рейтинг партии ≈</td>
+            <td>{eloLabel(a.estElo.w)}</td>
+            <td>{eloLabel(a.estElo.b)}</td>
           </tr>
           {order.map((k) => (
             <tr key={k}>
