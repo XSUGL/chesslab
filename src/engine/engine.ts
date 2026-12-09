@@ -15,10 +15,23 @@ export type SearchResult = {
   lines: EngineLine[];
 };
 
+export type GameHistory = {
+  startFen: string;
+  /** All moves from startFen to the searched position, in UCI notation. */
+  moves: string[];
+};
+
 export type SearchOptions = {
   depth?: number;
   movetime?: number;
   multipv?: number;
+  /**
+   * How the position was reached. Without it the engine can't see repetitions and
+   * happily walks into a threefold draw from a winning position.
+   */
+  history?: GameHistory;
+  /** Both clocks (ms): the engine then manages its own time. */
+  clock?: { wtime: number; btime: number; winc: number; binc: number };
   /** Called on every info update with the current lines (for live display). */
   onInfo?: (lines: EngineLine[]) => void;
 };
@@ -30,16 +43,14 @@ const ENGINE_THREADS = "/engine/stockfish-19-lite.js";
 /** True when this page can run the multi-threaded engine. */
 export const canUseThreads = typeof crossOriginIsolated !== "undefined" && crossOriginIsolated && typeof SharedArrayBuffer !== "undefined";
 
-/**
- * Threads for a full-strength search. Deliberately not every core: using them all made laptops run hot
- * and loud, while the strength gained from the extra threads is small at these think times.
- * - cheat bot: half the cores, at most 4
- * - full engine («Бог шахмат»): all but two cores, at most 6
- */
-export function maxThreads(kind: "cheat" | "god" = "cheat"): number {
+/** How hard the cheat-zone bots work: trades waiting time and laptop heat for strength. */
+export type Power = "fast" | "strong" | "max";
+
+/** Threads for a cheat-zone search (only "max" takes nearly every core). */
+export function threadsFor(power: Power): number {
   if (!canUseThreads) return 1;
-  const cores = typeof navigator !== "undefined" ? navigator.hardwareConcurrency || 2 : 2;
-  const n = kind === "god" ? Math.min(6, cores - 2) : Math.min(4, Math.floor(cores / 2));
+  const cores = navigator.hardwareConcurrency || 2;
+  const n = power === "max" ? Math.min(16, cores - 1) : power === "strong" ? Math.min(6, cores - 2) : Math.min(4, Math.floor(cores / 2));
   return Math.max(1, n);
 }
 
@@ -152,7 +163,8 @@ export class Engine {
         this.options.set("MultiPV", String(multipv));
         this.send(`setoption name MultiPV value ${multipv}`);
       }
-      this.send(`position fen ${fen}`);
+      const h = opts.history;
+      this.send(h?.moves.length ? `position fen ${h.startFen} moves ${h.moves.join(" ")}` : `position fen ${fen}`);
       await this.isReady();
 
       const lines = new Map<number, EngineLine>();
@@ -179,7 +191,10 @@ export class Engine {
         const go = ["go"];
         if (opts.depth) go.push("depth", String(opts.depth));
         if (opts.movetime) go.push("movetime", String(opts.movetime));
-        if (!opts.depth && !opts.movetime) go.push("depth", "12");
+        if (opts.clock) {
+          for (const [k, v] of Object.entries(opts.clock)) go.push(k, String(Math.max(k.endsWith("time") ? 1 : 0, Math.round(v))));
+        }
+        if (!opts.depth && !opts.movetime && !opts.clock) go.push("depth", "12");
         this.send(go.join(" "));
       });
     });

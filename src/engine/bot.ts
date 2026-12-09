@@ -1,5 +1,5 @@
 import { Chess } from "chess.js";
-import { Engine, choiceScore, mateInOneChance, maxThreads } from "./engine";
+import { Engine, choiceScore, mateInOneChance, threadsFor, type GameHistory, type Power } from "./engine";
 
 export type BotPiece = "P" | "N" | "B" | "R" | "Q" | "K";
 export type BotLevel = { elo: number; name: string; piece: BotPiece; blurb: string };
@@ -28,7 +28,7 @@ export const CHEAT_LEVEL: BotLevel = {
   elo: CHEAT_ELO,
   name: "Чит-бот",
   piece: "K",
-  blurb: "Зона чита: многопоточный Stockfish, отвечает за 1–2 секунды. Обыграть почти невозможно",
+  blurb: "Зона чита: многопоточный Stockfish, без поблажек. Обыграть почти невозможно",
 };
 export const isCheatLevel = (elo: number) => elo >= CHEAT_ELO;
 
@@ -38,7 +38,7 @@ export const GOD_LEVEL: BotLevel = {
   elo: GOD_ELO,
   name: "Бог шахмат",
   piece: "K",
-  blurb: "Полный Stockfish 19 с большой нейросетью, думает до 3 секунд. Скачивается один раз (~95 МБ)",
+  blurb: "Полный Stockfish 19 с большой нейросетью — сильнейший движок, который можно запустить в браузере. Скачивается один раз (~95 МБ)",
 };
 export const isGodLevel = (elo: number) => elo >= GOD_ELO;
 
@@ -63,43 +63,63 @@ const clamp = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x
  * - <  1350: full-strength shallow MultiPV search, then a softmax pick over candidate moves
  *            (temperature grows as Elo drops) plus occasional random "blunders".
  */
-export interface BotClock {
-  /** Bot's remaining time, ms (null = no clock). */
-  timeLeftMs: number | null;
-  /** Increment per move, ms. */
-  incMs: number;
+export interface BotContext {
+  history?: GameHistory;
+  /** Both players' remaining time right now and the increment, ms (null = no clock). */
+  clock?: { w: number; b: number; inc: number } | null;
+  /** Cheat zone only. */
+  power?: Power;
 }
 
-/** Thinking time for the cheat zone: quick without a clock (still far beyond any human), careful with one. */
-function cheatMovetime(clock: BotClock | undefined, god: boolean): number {
-  if (!clock || clock.timeLeftMs === null) return god ? 3000 : 1500;
-  return Math.round(clamp(clock.timeLeftMs / 30 + clock.incMs * 0.8, 150, god ? 5000 : 2500));
-}
+/** Cheat-zone thinking time without a clock, ms. */
+const THINK_MS: Record<Power, { cheat: number; god: number }> = {
+  fast: { cheat: 1500, god: 3000 },
+  strong: { cheat: 5000, god: 10000 },
+  max: { cheat: 15000, god: 30000 },
+};
 
 /** Transposition table size: bigger for the full engine, but careful on low-memory devices. */
-function hashMb(god: boolean): number {
+function hashMb(god: boolean, power: Power): number {
   const mem = (navigator as Navigator & { deviceMemory?: number }).deviceMemory;
   if (!god) return 128;
   if (mem !== undefined && mem < 4) return 64;
   if (mem !== undefined && mem < 8) return 128;
-  return 256;
+  return power === "max" ? 512 : 256;
 }
 
-export async function chooseBotMove(engine: Engine, fen: string, elo: number, clock?: BotClock): Promise<string> {
+export async function chooseBotMove(engine: Engine, fen: string, elo: number, ctx: BotContext = {}): Promise<string> {
   const chess = new Chess(fen);
   const legal = chess.moves({ verbose: true });
   if (legal.length === 0) throw new Error("No legal moves");
   const toUci = (m: (typeof legal)[number]) => m.from + m.to + (m.promotion ?? "");
   if (legal.length === 1) return toUci(legal[0]);
+  const { history } = ctx;
 
   if (isCheatLevel(elo)) {
-    // Cheat zone: every spare core, a big hash table and real thinking time.
-    await engine.setOption("UCI_LimitStrength", false);
     const god = isGodLevel(elo) && engine.full;
-    await engine.setOption("Threads", maxThreads(god ? "god" : "cheat"));
-    await engine.setOption("Hash", hashMb(god));
-    // Depth cap: easy positions (openings, recaptures) are answered right away instead of using the full time.
-    const res = await engine.search(fen, { movetime: cheatMovetime(clock, god), depth: god ? 30 : 24, multipv: 1 });
+    const power = ctx.power ?? "strong";
+    const think = THINK_MS[power][god ? "god" : "cheat"];
+    await engine.setOption("UCI_LimitStrength", false);
+    await engine.setOption("Threads", threadsFor(power));
+    await engine.setOption("Hash", hashMb(god, power));
+    await engine.setOption("Move Overhead", 150); // browser + UI latency, so it never loses on time
+    const c = ctx.clock;
+    const own = c ? c[chess.turn()] : null;
+    let stopped = false;
+    const res = await engine.search(fen, {
+      history,
+      multipv: 1,
+      // With a clock Stockfish manages its own time, but never sinks a big share of it into a single move.
+      movetime: own === null ? think : Math.max(50, Math.round(Math.min(think, own / 15 + c!.inc))),
+      clock: c ? { wtime: c.w, btime: c.b, winc: c.inc, binc: c.inc } : undefined,
+      onInfo: ([best]) => {
+        // A short forced mate, searched well past its length: nothing left to think about.
+        if (!stopped && best?.mate !== undefined && best.mate > 0 && best.depth >= best.mate * 2 + 8) {
+          stopped = true;
+          engine.stop();
+        }
+      },
+    });
     return res.bestmove ?? toUci(legal[0]);
   }
 
@@ -110,7 +130,7 @@ export async function chooseBotMove(engine: Engine, fen: string, elo: number, cl
     if (!full) await engine.setOption("UCI_Elo", clamp(Math.round(elo), 1320, SF_MAX_ELO));
     // Stronger bots think a little longer.
     const movetime = Math.round(clamp(150 + (elo - 1350) * 0.4, 200, 900));
-    const res = await engine.search(fen, { movetime, multipv: 1 });
+    const res = await engine.search(fen, { history, movetime, multipv: 1 });
     return res.bestmove ?? toUci(legal[0]);
   }
 
@@ -118,11 +138,11 @@ export async function chooseBotMove(engine: Engine, fen: string, elo: number, cl
   const weakness = 1 - clamp(elo, 100, SF_MIN_ELO) / SF_MIN_ELO; // 0 (strong) .. ~0.93 (weakest)
 
   const depth = Math.round(clamp(2 + elo / 250, 2, 8));
-  let res = await engine.search(fen, { depth, multipv: Math.min(6, legal.length) });
+  let res = await engine.search(fen, { history, depth, multipv: Math.min(6, legal.length) });
   // With a big edge, look deeper so even weak bots can actually convert (find the mating net).
   const first = res.lines[0];
   if (first && depth < 12 && (first.mate !== undefined ? first.mate > 0 : (first.cp ?? 0) > 500)) {
-    res = await engine.search(fen, { depth: 12, multipv: Math.min(6, legal.length) });
+    res = await engine.search(fen, { history, depth: 12, multipv: Math.min(6, legal.length) });
   }
   const cands = res.lines.filter((l) => l.pv.length > 0);
   if (!cands.length) return res.bestmove ?? toUci(legal[0]);

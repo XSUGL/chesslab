@@ -14,7 +14,7 @@ import {
 } from "../engine/bot";
 import { deleteBigEngine, isBigEngineCached, prepareBigEngine, type DownloadProgress } from "../engine/bigEngine";
 import { chooseHumanMove, nullMoveFen } from "../engine/human";
-import { Engine, canUseThreads } from "../engine/engine";
+import { Engine, canUseThreads, type Power } from "../engine/engine";
 import {
   CLASS_INFO, classify, evaluatePosition, moveAccuracy, uciToSan, winPct, type MoveClass, type PositionEval,
 } from "../lib/analysis";
@@ -41,9 +41,18 @@ type Setup = {
   coach: boolean;
   pauseOnMistake: boolean;
   tc: string;
+  /** Cheat zone: how hard the bot thinks. */
+  power: Power;
 };
 
+const POWERS: { id: Power; label: string; hint: string }[] = [
+  { id: "fast", label: "Быстро", hint: "Чит-бот ~1,5 с, Бог ~3 с на ход. Меньше всего греет ноутбук" },
+  { id: "strong", label: "Сильно", hint: "Чит-бот ~5 с, Бог ~10 с на ход" },
+  { id: "max", label: "Максимум", hint: "Чит-бот ~15 с, Бог ~30 с на ход, почти все ядра. Ноутбук будет греться" },
+];
+
 type Game = {
+  power: Power;
   elo: number;
   player: Color;
   startFen: string;
@@ -66,7 +75,7 @@ type Feedback = {
 
 const SETTINGS_KEY = "chessbot.play.v2";
 const DEFAULT_SETUP: Omit<Setup, "startFen"> = {
-  elo: 1000, color: "w", human: true, coach: false, pauseOnMistake: true, tc: "none",
+  elo: 1000, color: "w", human: true, coach: false, pauseOnMistake: true, tc: "none", power: "strong",
 };
 
 function replay(startFen: string, uci: string[], upto = uci.length) {
@@ -238,9 +247,12 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     const timeLeft = game.clock ? game.clock[botColor] - (performance.now() - turnStart.current) : null;
     const lastTo = game.uci.length ? game.uci[game.uci.length - 1].slice(2, 4) : null;
 
+    const history = { startFen: game.startFen, moves: game.uci };
+    const clock = game.clock ? { ...game.clock, [botColor]: Math.max(1, timeLeft ?? 1) } : null;
+
     const pickMove = game.human && !isCheatLevel(game.elo)
-      ? chooseHumanMove(botEngine.current!, fen, game.elo, { ply: game.uci.length, lastMoveTo: lastTo, timeLeftMs: timeLeft })
-      : chooseBotMove(botEngine.current!, fen, game.elo, { timeLeftMs: timeLeft, incMs: game.clock?.inc ?? 0 }).then((uci) => ({
+      ? chooseHumanMove(botEngine.current!, fen, game.elo, { ply: game.uci.length, lastMoveTo: lastTo, timeLeftMs: timeLeft, history })
+      : chooseBotMove(botEngine.current!, fen, game.elo, { history, clock, power: game.power }).then((uci) => ({
           uci,
           thinkMs: isCheatLevel(game.elo) ? 0 : 250 + Math.random() * 350,
           evalCp: null as number | null,
@@ -488,7 +500,7 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
     setShowBestFor(null);
     setLastDrawOffer(-99);
     setGameBoth({
-      elo: setup.elo, player, startFen: setup.startFen, uci: [], result: null, reason: "", human: setup.human && !isCheatLevel(setup.elo),
+      power: setup.power, elo: setup.elo, player, startFen: setup.startFen, uci: [], result: null, reason: "", human: setup.human && !isCheatLevel(setup.elo),
       clock: tc ? { w: tc.base * 60000, b: tc.base * 60000, inc: tc.inc * 1000 } : null,
     });
     setViewPly(0);
@@ -664,6 +676,21 @@ export function Play({ nav, initialFen }: { nav: Nav; initialFen?: string }) {
               <Crown size={18} />
             </button>
           </div>
+          {isCheatLevel(setup.elo) && (
+            <>
+              <label className="lbl">Сила</label>
+              <div className="seg">
+                {POWERS.map((p) => (
+                  <button key={p.id} className={setup.power === p.id ? "active" : ""} onClick={() => setSetup({ ...setup, power: p.id })}>
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="muted small">
+                {POWERS.find((p) => p.id === setup.power)?.hint}. С часами бот сам распределяет время.
+              </div>
+            </>
+          )}
           {isGodLevel(setup.elo) && (
             <div className="god-info small">
               {download ? (

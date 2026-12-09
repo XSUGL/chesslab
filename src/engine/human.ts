@@ -1,5 +1,5 @@
 import { Chess, type Move } from "chess.js";
-import { Engine, choiceScore, lineToCp, mateInOneChance } from "./engine";
+import { type GameHistory, Engine, choiceScore, lineToCp, mateInOneChance } from "./engine";
 
 /**
  * "Human-like" bot: instead of Stockfish's built-in weakening it
@@ -56,7 +56,7 @@ export async function chooseHumanMove(
   engine: Engine,
   fen: string,
   elo: number,
-  ctx: { ply: number; lastMoveTo: string | null; timeLeftMs?: number | null },
+  ctx: { ply: number; lastMoveTo: string | null; timeLeftMs?: number | null; history?: GameHistory },
 ): Promise<HumanChoice> {
   const chess = new Chess(fen);
   const legal = chess.moves({ verbose: true });
@@ -67,11 +67,11 @@ export async function chooseHumanMove(
   await engine.setOption("Threads", 1);
   const depth = Math.round(clamp(3 + elo / 280, 4, 12));
   const multipv = Math.min(elo >= 1800 ? 5 : 7, legal.length);
-  let res = await engine.search(fen, { depth, multipv });
+  let res = await engine.search(fen, { history: ctx.history, depth, multipv });
   // With a big edge, look deeper so even weak bots can actually convert (find the mating net).
   const first = res.lines[0];
   if (first && depth < 11 && (first.mate !== undefined ? first.mate > 0 : (first.cp ?? 0) > 500)) {
-    res = await engine.search(fen, { depth: 11, multipv: Math.min(multipv, 4) });
+    res = await engine.search(fen, { history: ctx.history, depth: 11, multipv: Math.min(multipv, 4) });
   }
   const lines = res.lines.filter((l) => l.pv.length);
   if (!lines.length) {
